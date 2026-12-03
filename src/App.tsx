@@ -21,6 +21,7 @@ import {
   ArrowUpDown,
   Minimize2,
   Maximize2,
+  ClipboardPaste,
 } from 'lucide-react';
 
 export type WorshipType = '주일' | '삼일';
@@ -242,6 +243,149 @@ function isEntryFilled(entry: WorshipEntry): boolean {
       entry.scripture.trim() ||
       (entry.note && entry.note.trim())
   );
+}
+
+const STANDARD_LOCATION_PRESETS: LocationPreset[] = [
+  '키토본부',
+  '빌록시',
+  '푸힐리',
+  '오따발로',
+];
+
+const STANDARD_PREACHER_PRESETS: PreacherPreset[] = [
+  '김요안',
+  '지파장님영상',
+  '총회장님영상',
+  '특별영상',
+];
+
+function getResolvedLocation(entry: WorshipEntry): string {
+  return entry.locationPreset === '기타'
+    ? entry.locationCustom.trim() || '기타'
+    : entry.locationPreset;
+}
+
+/**
+ * Parses a pasted Telegram worship schedule text back into structured WorshipEntry records.
+ * Supports header lines (e.g. ✅예배 일정), optional numbering (1. 2. ...),
+ * spaced or unspaced brackets, optional /묵도: scripture, and optional [특이사항 : ...] suffix.
+ */
+function parseTelegramScheduleText(
+  rawText: string,
+  baseYear: number
+): { parsed: WorshipEntry[]; skippedCount: number } {
+  const lines = rawText.split(/\r?\n/);
+  const parsed: WorshipEntry[] = [];
+  let skippedCount = 0;
+  let currentYear = baseYear;
+  let prevMonth: number | null = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // Ignore standard header lines like "✅예배 일정"
+    if (/^[✅✔☑*]?\s*예배\s*일정\s*$/.test(trimmed)) {
+      continue;
+    }
+
+    // Strip optional leading numbering (e.g., "1. ", "2) ")
+    let working = trimmed.replace(/^\d+\s*[.)]\s*/, '').trim();
+
+    // Extract optional trailing [특이사항 : ...]
+    let note = '';
+    const noteMatch = working.match(/\[\s*특이사항\s*[:：]\s*([^\]]*)\]\s*$/);
+    if (noteMatch && noteMatch.index !== undefined) {
+      note = noteMatch[1].trim();
+      working = working.slice(0, noteMatch.index).trim();
+    }
+
+    // Extract [장소], MM월DD일, (주일|삼일), and remainder
+    const headMatch = working.match(
+      /^\[([^\]]+)\]\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*\(\s*(주일|삼일)\s*\)\s*(.*)$/
+    );
+    if (!headMatch) {
+      skippedCount++;
+      continue;
+    }
+
+    const rawLocation = headMatch[1].trim();
+    const month = Number(headMatch[2]);
+    const day = Number(headMatch[3]);
+    const worshipType = headMatch[4] as WorshipType;
+    const rest = headMatch[5].trim();
+
+    if (month < 1 || month > 12 || day < 1 || day > 31) {
+      skippedCount++;
+      continue;
+    }
+
+    // Handle year rollover when a list crosses from late year (Oct-Dec) to early year (Jan-Mar)
+    if (prevMonth !== null && prevMonth >= 10 && month <= 3) {
+      currentYear += 1;
+    }
+    prevMonth = month;
+
+    // Split optional /묵도:성구
+    let beforeScripture = rest;
+    let scripture = '';
+    const scriptureMatch = rest.match(/\/\s*묵도\s*[:：]\s*(.*)$/);
+    if (scriptureMatch && scriptureMatch.index !== undefined) {
+      beforeScripture = rest.slice(0, scriptureMatch.index).trim();
+      scripture = scriptureMatch[1].trim();
+    }
+
+    // Extract trailing {설교자}
+    let topic = beforeScripture;
+    let rawPreacher = '김요안';
+    const preacherMatch = beforeScripture.match(/\{([^}]*)\}\s*$/);
+    if (preacherMatch && preacherMatch.index !== undefined) {
+      rawPreacher = preacherMatch[1].trim();
+      topic = beforeScripture.slice(0, preacherMatch.index).trim();
+    }
+
+    const locationPreset: LocationPreset = STANDARD_LOCATION_PRESETS.includes(
+      rawLocation as LocationPreset
+    )
+      ? (rawLocation as LocationPreset)
+      : '기타';
+    const locationCustom =
+      locationPreset === '기타'
+        ? rawLocation === '기타'
+          ? ''
+          : rawLocation
+        : '';
+
+    const preacherPreset: PreacherPreset = STANDARD_PREACHER_PRESETS.includes(
+      rawPreacher as PreacherPreset
+    )
+      ? (rawPreacher as PreacherPreset)
+      : '기타';
+    const preacherCustom =
+      preacherPreset === '기타'
+        ? rawPreacher === '기타'
+          ? ''
+          : rawPreacher
+        : '';
+
+    parsed.push({
+      id: `${currentYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}-${Math.random().toString(36).slice(2, 7)}`,
+      year: currentYear,
+      month,
+      day,
+      worshipType,
+      locationPreset,
+      locationCustom,
+      topic,
+      preacherPreset,
+      preacherCustom,
+      scripture,
+      note,
+      collapsed: false,
+    });
+  }
+
+  return { parsed, skippedCount };
 }
 
 const WEEKDAYS_KO = ['일', '월', '화', '수', '목', '금', '토'];
@@ -515,6 +659,16 @@ export default function App() {
   const [batchLocationPreset, setBatchLocationPreset] =
     useState<LocationPreset>('키토본부');
   const [batchLocationCustom, setBatchLocationCustom] = useState<string>('');
+
+  // Reverse Telegram import panel state (collapsed by default)
+  const [isReverseImportOpen, setIsReverseImportOpen] = useState<boolean>(false);
+  const [reverseImportMode, setReverseImportMode] = useState<'merge' | 'replace'>(
+    'merge'
+  );
+  const [reverseImportText, setReverseImportText] = useState<string>('');
+  const [reverseImportError, setReverseImportError] = useState<string | null>(
+    null
+  );
 
   // Copy feedback states
   const [copiedAll, setCopiedAll] = useState<boolean>(false);
@@ -911,6 +1065,154 @@ export default function App() {
     } catch {
       showToast('복사에 실패했습니다.');
     }
+  };
+
+  // Reverse-import completed Telegram schedule text directly into the central editor
+  const applyReverseTelegramImport = (rawText: string) => {
+    const { parsed, skippedCount } = parseTelegramScheduleText(
+      rawText,
+      selectedYear
+    );
+
+    if (parsed.length === 0) {
+      setReverseImportText(rawText);
+      setReverseImportError(
+        '인식할 수 있는 예배 일정 줄이 없습니다. 예: [키토본부] 11월01일(주일) 주제 {김요안}/묵도:성구'
+      );
+      return;
+    }
+
+    let nextEntries: WorshipEntry[] = [];
+    let updatedCount = 0;
+    let addedCount = 0;
+
+    if (reverseImportMode === 'replace') {
+      nextEntries = [...parsed].sort((a, b) => {
+        if (a.year !== b.year) return a.year - b.year;
+        if (a.month !== b.month) return a.month - b.month;
+        return a.day - b.day;
+      });
+    } else {
+      nextEntries = [...entries];
+      const matchedIndices = new Set<number>();
+
+      for (const imported of parsed) {
+        const importedLoc = getResolvedLocation(imported);
+
+        // 1) Exact match on date + worshipType + location
+        let matchIdx = nextEntries.findIndex(
+          (e, idx) =>
+            !matchedIndices.has(idx) &&
+            e.year === imported.year &&
+            e.month === imported.month &&
+            e.day === imported.day &&
+            e.worshipType === imported.worshipType &&
+            getResolvedLocation(e) === importedLoc
+        );
+
+        // 2) Fallback: empty row on same date + worshipType
+        if (matchIdx === -1) {
+          matchIdx = nextEntries.findIndex(
+            (e, idx) =>
+              !matchedIndices.has(idx) &&
+              e.year === imported.year &&
+              e.month === imported.month &&
+              e.day === imported.day &&
+              e.worshipType === imported.worshipType &&
+              !isEntryFilled(e)
+          );
+        }
+
+        // 3) Fallback: empty row on same date
+        if (matchIdx === -1) {
+          matchIdx = nextEntries.findIndex(
+            (e, idx) =>
+              !matchedIndices.has(idx) &&
+              e.year === imported.year &&
+              e.month === imported.month &&
+              e.day === imported.day &&
+              !isEntryFilled(e)
+          );
+        }
+
+        if (matchIdx !== -1) {
+          matchedIndices.add(matchIdx);
+          nextEntries[matchIdx] = {
+            ...imported,
+            id: nextEntries[matchIdx].id,
+            collapsed: false,
+          };
+          updatedCount++;
+        } else {
+          nextEntries.push({ ...imported, collapsed: false });
+          addedCount++;
+        }
+      }
+
+      nextEntries.sort((a, b) => {
+        if (a.year !== b.year) return a.year - b.year;
+        if (a.month !== b.month) return a.month - b.month;
+        return a.day - b.day;
+      });
+    }
+
+    setEntries(nextEntries);
+    setIsMainListSectionCollapsed(false);
+
+    // Auto-adjust extraction date range to match the imported schedule's date span
+    const sortedParsed = [...parsed].sort(
+      (a, b) =>
+        a.year * 10000 +
+        a.month * 100 +
+        a.day -
+        (b.year * 10000 + b.month * 100 + b.day)
+    );
+    const firstImported = sortedParsed[0];
+    const lastImported = sortedParsed[sortedParsed.length - 1];
+    setExtractStartDate({
+      year: firstImported.year,
+      month: firstImported.month,
+      day: firstImported.day,
+    });
+    setExtractEndDate({
+      year: lastImported.year,
+      month: lastImported.month,
+      day: lastImported.day,
+    });
+
+    // Update bottom sequential adder target to the next worship day after the latest entry
+    if (nextEntries.length > 0) {
+      const latest = nextEntries[nextEntries.length - 1];
+      setNextBottomDate(
+        getNextWorshipDate(latest.year, latest.month, latest.day)
+      );
+    }
+
+    // Clear input and auto-collapse the panel
+    setReverseImportText('');
+    setReverseImportError(null);
+    setIsReverseImportOpen(false);
+
+    const skippedSuffix =
+      skippedCount > 0 ? ` (미인식 ${skippedCount}줄 제외)` : '';
+    if (reverseImportMode === 'replace') {
+      showToast(
+        `텔레그램 일정 ${parsed.length}건으로 전체 교체했습니다.${skippedSuffix}`
+      );
+    } else {
+      showToast(
+        `텔레그램 일정 ${parsed.length}건을 자동 반영했습니다 (덮어쓰기 ${updatedCount}건 · 신규 ${addedCount}건).${skippedSuffix}`
+      );
+    }
+  };
+
+  const handleReverseImportPaste = (
+    e: React.ClipboardEvent<HTMLTextAreaElement>
+  ) => {
+    const pasted = e.clipboardData.getData('text');
+    if (!pasted.trim()) return;
+    e.preventDefault();
+    applyReverseTelegramImport(pasted);
   };
 
   return (
@@ -2054,6 +2356,104 @@ export default function App() {
                     </>
                   )}
                 </button>
+              </div>
+
+              {/* Collapsible Reverse Import Section (Collapsed by Default) */}
+              <div className="mt-4 pt-4 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsReverseImportOpen((prev) => !prev);
+                    setReverseImportError(null);
+                  }}
+                  aria-expanded={isReverseImportOpen}
+                  className="w-full flex items-center justify-between gap-2 text-left text-xs font-semibold text-slate-700 hover:text-slate-900 transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <ClipboardPaste className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span>텔레그램 일정 역불러오기 (복붙 시 자동 기록)</span>
+                  </span>
+                  {isReverseImportOpen ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+
+                {isReverseImportOpen && (
+                  <div className="mt-3 space-y-2.5">
+                    {/* Mode Selector: Merge vs Replace */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                        반영 방식
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="역불러오기 반영 방식 선택"
+                        className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setReverseImportMode('merge')}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                            reverseImportMode === 'merge'
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          기존에 추가·덮어쓰기
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReverseImportMode('replace')}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                            reverseImportMode === 'replace'
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          전체 교체
+                        </button>
+                      </div>
+                    </div>
+
+                    <textarea
+                      aria-label="텔레그램 완성 일정 붙여넣기 칸"
+                      value={reverseImportText}
+                      onChange={(e) => {
+                        setReverseImportText(e.target.value);
+                        if (reverseImportError) setReverseImportError(null);
+                      }}
+                      onPaste={handleReverseImportPaste}
+                      rows={5}
+                      placeholder={
+                        '완성된 텔레그램 예배 일정을 여기에 붙여넣기(Ctrl+V) 하세요.\n붙여넣는 즉시 중앙 기록표에 자동으로 채워지고 닫힙니다.'
+                      }
+                      className="w-full p-3 text-xs leading-relaxed font-mono-tabular bg-slate-50 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-500 resize-y"
+                    />
+
+                    {reverseImportError && (
+                      <p className="text-[11px] text-rose-600 font-medium">
+                        {reverseImportError}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span>붙여넣기 시 자동 적용 · 추출 기간도 자동 맞춤</span>
+                      {reverseImportText.trim().length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            applyReverseTelegramImport(reverseImportText)
+                          }
+                          className="px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          직접 입력 내용 반영
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
