@@ -27,6 +27,11 @@ const ALLOWED_DESTINATIONS: Record<string, TelegramDestination> = {
     chatId: TELEGRAM_SUPERGROUP_CHAT_ID,
     threadId: 72,
   },
+  serviceInfo: {
+    label: '예배정보 소주제방 (#4)',
+    chatId: '-1004334642033',
+    threadId: 4,
+  },
 };
 
 const MAX_TELEGRAM_MESSAGE_LENGTH = 4096;

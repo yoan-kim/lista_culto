@@ -29,6 +29,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import WorshipCommitteeTab from './components/WorshipCommitteeTab';
+import WorshipInfoTab from './components/WorshipInfoTab';
 
 export type WorshipType = '주일' | '삼일';
 
@@ -690,10 +691,12 @@ export default function App() {
   );
 
   // Active top workspace tab & direct Telegram sending states
-  const [activeTab, setActiveTab] = useState<'schedule' | 'committee'>('schedule');
-  const [sendingTarget, setSendingTarget] = useState<'schedule' | 'committee' | null>(
-    null
+  const [activeTab, setActiveTab] = useState<'schedule' | 'committee' | 'serviceInfo'>(
+    'schedule'
   );
+  const [sendingTarget, setSendingTarget] = useState<
+    'schedule' | 'committee' | 'serviceInfo' | null
+  >(null);
 
   // Copy feedback & toast states
   const [copiedAll, setCopiedAll] = useState<boolean>(false);
@@ -758,7 +761,7 @@ export default function App() {
 
   // Instant direct send to Telegram via secure server-side proxy
   const handleSendToTelegram = async (
-    target: 'schedule' | 'committee',
+    target: 'schedule' | 'committee' | 'serviceInfo',
     text: string
   ) => {
     if (sendingTarget) return;
@@ -796,9 +799,13 @@ export default function App() {
         return;
       }
 
-      const destLabel =
-        data.destination ||
-        (target === 'schedule' ? 'General 예배일정 방' : '예배위원 소주제방 (#72)');
+      const fallbackDest =
+        target === 'schedule'
+          ? 'General 예배일정 방'
+          : target === 'committee'
+            ? '예배위원 소주제방 (#72)'
+            : '예배정보 소주제방 (#4)';
+      const destLabel = data.destination || fallbackDest;
       showToast(`${destLabel}으로 텔레그램 전송을 완료했습니다!`, 'success');
     } catch {
       showToast(
@@ -1393,6 +1400,21 @@ export default function App() {
           >
             예배위원 배정
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('serviceInfo');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            aria-current={activeTab === 'serviceInfo' ? 'page' : undefined}
+            className={`px-3 py-1.5 rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'serviceInfo'
+                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold shadow-xs'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium'
+            }`}
+          >
+            예배정보
+          </button>
         </nav>
 
         {/* Zone 3: Theme Switch Tab + Primary Action */}
@@ -1504,12 +1526,32 @@ export default function App() {
           >
             예배위원 배정
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'serviceInfo'}
+            onClick={() => setActiveTab('serviceInfo')}
+            className={`flex-1 sm:flex-none px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'serviceInfo'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            예배정보
+          </button>
         </div>
 
         {activeTab === 'committee' ? (
           <WorshipCommitteeTab
             isSendingTelegram={sendingTarget === 'committee'}
             onSendTelegram={(text) => handleSendToTelegram('committee', text)}
+            onNotify={(msg) => showToast(msg, 'success')}
+          />
+        ) : activeTab === 'serviceInfo' ? (
+          <WorshipInfoTab
+            scheduleEntries={entries}
+            isSendingTelegram={sendingTarget === 'serviceInfo'}
+            onSendTelegram={(text) => handleSendToTelegram('serviceInfo', text)}
             onNotify={(msg) => showToast(msg, 'success')}
           />
         ) : (
